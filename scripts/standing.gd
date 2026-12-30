@@ -2,13 +2,12 @@ extends Node2D
 ## Last Soldier Standing. Exists only in that mode (game.last).
 ## Rounds with ONE life each: the last soldier alive wins the round. A storm closes in on one place, so
 ## nobody can hide. Who is out watches the others until the next round.
-## The first to win enough rounds wins; after ROUNDS rounds the one with the most does.
+## New rounds start until the match time is over; the running round is played to its end. The most rounds won wins.
 ## The HOST decides everything; clients get to_state() inside the snapshots.
 
 const Kit := preload("res://scripts/ui_kit.gd")
 
 enum {WAIT, READY, FIGHT, REST}    # too few soldiers / nobody can be hurt yet / fight / the round is over
-const ROUNDS := 7
 const FIRST_READY := 6.0           # phones need a moment to build the map
 const READY_TIME := 4.0
 const REST_TIME := 4.0
@@ -76,14 +75,13 @@ func _find_places() -> void:
 
 func tick(delta: float) -> void:
 	var here: Array = game.players.values()
+	game.time_left = maxf(0.0, game.time_left - delta) if phase != WAIT else GameRules.match_time
 	match phase:
 		WAIT:
-			game.time_left = 0.0
 			if here.size() > 1:
 				_new_round()
 		READY:
 			t -= delta
-			game.time_left = CALM + CLOSING + LAST
 			for p in here:
 				p.protect_t = maxf(p.protect_t, t)
 			if t <= 0.0:
@@ -93,7 +91,6 @@ func tick(delta: float) -> void:
 		FIGHT:
 			var people := here.any(func(p): return p.alive and p.peer_id > 0)
 			t += delta * (1.0 if people else HURRY)
-			game.time_left = maxf(0.0, CALM + CLOSING + LAST - t)
 			radius = _radius_at(t)
 			_storm(delta)
 			var alive := standing()
@@ -104,7 +101,9 @@ func tick(delta: float) -> void:
 			for p in here:
 				p.protect_t = maxf(p.protect_t, t)
 			if t <= 0.0:
-				if here.size() > 1:
+				if game.time_left <= 0.0:
+					game._end_match()
+				elif here.size() > 1:
 					_new_round()
 				else:
 					reset()
@@ -171,7 +170,7 @@ func _round_over(p) -> void:
 	won = p.peer_id if p else 0
 	if p:
 		points[won] = score(won) + 1
-	if score(won) >= GameRules.score_limit() or round_no >= ROUNDS:
+	if game.time_left <= 0.0:
 		game._end_match()
 		return
 	phase = REST
@@ -270,7 +269,7 @@ func _process(_delta: float) -> void:
 		_seen_phase = phase
 		_warned = false
 		if phase == READY:
-			game.hud.announce("ROUND %d" % round_no, "One life. The last one standing wins the round")
+			game.hud.announce("ROUND %d" % round_no, "The last one alive wins the round")
 			game.fx.play("whoosh", middle, 0.6, 0.0)
 		elif phase == FIGHT:
 			game.hud.announce("FIGHT!", "%d soldiers, one life each" % standing().size())
@@ -279,7 +278,7 @@ func _process(_delta: float) -> void:
 			var p = game.players.get(won)
 			var mine: bool = won == multiplayer.get_unique_id()
 			var name_ := "NOBODY" if p == null else String(p.display_name).to_upper()
-			game.hud.announce("YOU WIN ROUND %d!" % round_no if mine else "%s WINS ROUND %d" % [name_, round_no], "Everybody is back in a moment")
+			game.hud.announce("YOU WIN ROUND %d!" % round_no if mine else "%s WINS ROUND %d" % [name_, round_no], _next_text(p))
 			game.fx.play("streak", middle, 1.2 if mine else 0.8, -2.0)
 	if phase == FIGHT and t > CALM and not _warned:
 		_warned = true
@@ -287,10 +286,17 @@ func _process(_delta: float) -> void:
 		game.fx.play("whoosh", middle, 0.4, 2.0)
 
 
+## What the winner of the round still needs.
+func _next_text(p) -> String:
+	if p == null:
+		return "Next round starts in a moment"
+	return "%d round%s won. Next round starts in a moment" % [score(won), "" if score(won) == 1 else "s"]
+
+
 func label() -> String:
 	if phase == WAIT:
 		return "WAITING"
-	return "ROUND %d / %d   %d LEFT" % [round_no, ROUNDS, standing().size()]
+	return "ROUND %d   %d LEFT" % [round_no, standing().size()]
 
 
 func _draw() -> void:
@@ -331,6 +337,9 @@ func draw_signs(c: Control, vs: Vector2, me, font: Font) -> void:
 			col = Kit.CYAN.lightened(0.3)
 	elif phase == FIGHT and t < CALM:
 		text = "THE STORM COMES IN %d" % ceili(CALM - t)
+	elif phase == FIGHT and game.time_left <= 0.0:
+		text = "TIME IS OVER: THIS IS THE LAST ROUND"
+		col = Kit.AMBER
 	elif phase == FIGHT:
 		text = "%d SOLDIERS LEFT" % standing().size()
 	if text != "":

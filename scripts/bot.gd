@@ -109,6 +109,9 @@ func think(delta: float, me, game) -> Dictionary:
 	# Capture the Flag / King of the Sky: go for a flag or the island (or out of the storm), and shoot at whoever is in the way
 	var goal: Vector2 = game.flags.bot_goal(me) if game.flags else (game.king.bot_goal(me) if game.king else (game.last.bot_goal(me) if game.last else Vector2.INF))
 
+	if game.airdrop:                      # the box from the sky
+		goal = game.airdrop.bot_goal(me)
+
 	if target:
 		var tpos: Vector2 = target.global_position
 		var dist: float = pos.distance_to(tpos)
@@ -160,7 +163,7 @@ func think(delta: float, me, game) -> Dictionary:
 		if _gr_t <= 0.0:
 			_gr_t = 1.0
 			if me.grenades > 0 and visible and dist > 200.0 and dist < 560.0 and randf() < GRENADE_CHANCE[diff]:
-				_nt = 1 if me.gas > 0 and dist < 320.0 and randf() < 0.4 else 0
+				_nt = 1 if me.gas > 0 and dist > 280.0 and dist < 480.0 and randf() < 0.4 else 0
 				_c["gr"] += 1
 				_gr_t = randf_range(4.0, 8.0)
 	elif goal == Vector2.INF:
@@ -180,7 +183,7 @@ func think(delta: float, me, game) -> Dictionary:
 		up = _climb(me, pos, step) if step != Vector2.ZERO else goal.y < pos.y - 40.0
 		if target == null:
 			_aim = rotate_toward(_aim, 0.0 if move.x >= 0.0 else PI, 3.0 * delta)
-	if me.velocity.y > 420.0:
+	if me.velocity.y > me.BRAKE_FALL:
 		up = true
 	if move.x != 0.0 and absf(me.velocity.x) < 10.0 and me.is_on_floor():
 		_stuck_t += delta

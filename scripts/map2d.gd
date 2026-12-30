@@ -24,13 +24,26 @@ const MAPS := [
 	{"name": "Frozen Ridge", "info": "Snowy peaks and ice caves", "style": 2, "night": false,
 		"sky": ["5d94c4", "e6f1f8"], "ridge": ["a9c4d8", "4a6b84"], "sun": "ffffff",
 		"rock": ["73869a", "39485a"], "top": ["ffffff", "b4cfe6"], "top_size": 20.0, "back": 0.36},
-	{"name": "Dust Canyon", "info": "Wide open, good for snipers", "style": 3, "night": false,
+	{"name": "Dust Canyon", "info": "Wide open for snipers", "style": 3, "night": false,
 		"sky": ["d98a4e", "fde6b4"], "ridge": ["dba06c", "8c4a2c"], "sun": "fff1c4",
 		"rock": ["bd7c4a", "693a22"], "top": ["edc684", "bd8748"], "top_size": 11.0, "back": 0.36},
 	{"name": "Steel Foundry", "info": "Night fight on catwalks", "style": 4, "night": true,
 		"sky": ["0d1424", "5a3c44"], "ridge": ["332f3f", "11131b"], "sun": "9fb4d8",
 		"rock": ["6c737d", "33373e"], "top": ["8d949d", "5a6068"], "top_size": 5.0, "back": 0.62},
+	{"name": "Lava Peak", "info": "Fly into the volcano", "style": 5, "night": false,
+		"sky": ["1f0d18", "c4502c"], "ridge": ["6a2c2a", "1b0d12"], "sun": "ff8a48",
+		"rock": ["685457", "281c20"], "top": ["93868a", "4b4145"], "top_size": 8.0, "back": 0.42},
+	{"name": "Sky Temple", "info": "Islands high in the sky", "style": 6, "night": false,
+		"sky": ["5f7fd2", "ffd8e4"], "ridge": ["cdbbe0", "7a74b0"], "sun": "fff0d8",
+		"rock": ["a8999c", "574e64"], "top": ["a4d070", "56935a"], "top_size": 14.0, "back": 0.4},
+	{"name": "Neon Rooftops", "info": "City towers at night", "style": 7, "night": true,
+		"sky": ["0a0924", "64306f"], "ridge": ["3d2766", "110d28"], "sun": "cdb6ff",
+		"rock": ["565d7c", "262a40"], "top": ["7a83a6", "434966"], "top_size": 5.0, "back": 0.55},
 ]
+const FOUNDRY := 4
+const LAVA := 5
+const TEMPLE := 6
+const NEON := 7
 
 var index := 0
 var field := PackedFloat32Array()      # rock
@@ -59,6 +72,9 @@ var _front: Node2D
 var _ground_mats := []                 # one per tile
 var _paint_mats := []                  # paints the picture of that tile
 var _bakes := []                       # SubViewports holding the painted rock
+const STRIP := 1000000                 # pixels painted in one frame: more can crash a weak graphics chip
+var painted := false                   # the loading picture stays until then
+var _paint_no := 0
 var _sky_view: SubViewport             # phones: the sky is drawn at half size
 var _flashes := []                     # short lights: muzzle flashes, explosions {pos, col, r, t, life}
 var _lamp_col := Color.WHITE
@@ -125,10 +141,18 @@ func _ready() -> void:
 		2: _layout_frozen()
 		3: _layout_canyon()
 		4: _layout_foundry()
+		LAVA: _layout_lava()
+		TEMPLE: _layout_temple()
+		NEON: _layout_neon()
 	_build_collisions()
 	_build_nav()
 	_place_points()
 	_build_visuals()
+
+
+## Maps made of steel: straight edges, no plants.
+func _steel() -> bool:
+	return index == FOUNDRY or index == NEON
 
 
 func _process(delta: float) -> void:
@@ -147,8 +171,7 @@ func _process(delta: float) -> void:
 ## Android can drop pictures while the game is in the background: paint the rock again.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_RESUMED:
-		for v in _bakes:
-			v.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_paint()
 
 
 func add_flash(pos: Vector2, col: Color, radius: float, life: float) -> void:
@@ -180,7 +203,7 @@ func _update_lights(delta: float, eye: Vector2) -> void:
 ## Colour for soldiers standing here: darker in caves, warmer next to a lamp.
 func light_at(p: Vector2) -> Color:
 	if not _is_cave(p):
-		return Color(0.8, 0.84, 0.95) if index == 4 else Color.WHITE
+		return Color(0.8, 0.84, 0.95) if _steel() else (Color(1.0, 0.9, 0.86) if index == LAVA else Color.WHITE)
 	var c := Color(0.62, 0.62, 0.68)
 	for q in lamps:
 		var a := 1.0 - p.distance_to(q) / 430.0
@@ -216,7 +239,7 @@ func _make_warp() -> void:
 	fn.seed = 40 + index
 	fn.frequency = 0.0065
 	fn.fractal_octaves = 3
-	var amp := 0.0 if index == 4 else 46.0
+	var amp := 0.0 if _steel() else 46.0
 	_warp_x.resize(FW * FH)
 	_warp_y.resize(FW * FH)
 	for y in FH:
@@ -483,6 +506,133 @@ func _layout_foundry() -> void:
 	_rect(w / 2 - 16, 900, 32, 180, "wall")
 
 
+## A volcano with an open crater. Tunnels lead from its sides to the big lava hall inside.
+func _layout_lava() -> void:
+	_hills2([Vector2(0, 1900), Vector2(520, 2120), Vector2(1050, 1760), Vector2(1650, 2180), Vector2(2250, 2060), Vector2(2800, 1420),
+		Vector2(3250, 800), Vector2(3480, 780), Vector2(3840, 1450)])
+	_start_carving()
+	_tunnel([Vector2(3840, 1300), Vector2(3840, 2500)], 165)                                                  # the crater
+	_box(Vector2(3840, 2560), Vector2(860, 310), 230, true)                                                   # the lava hall
+	_tunnel([Vector2(3840, 2700), Vector2(3840, 3300)], 135)
+	_tunnel2([Vector2(300, 2950), Vector2(1200, 3230), Vector2(2300, 3130), Vector2(3100, 3290), Vector2(3840, 3280)], 128)      # deep tunnel
+	_tunnel2([Vector2(2560, 1640), Vector2(2850, 2050), Vector2(3250, 2430)], 105)
+	_tunnel2([Vector2(3060, 1020), Vector2(3260, 1400), Vector2(3300, 1800), Vector2(3840, 1900)], 92)
+	_tunnel2([Vector2(1840, 2090), Vector2(1780, 2420), Vector2(1500, 2640)], 96)
+	_tunnel2([Vector2(560, 2040), Vector2(600, 2450), Vector2(380, 2930)], 100)
+	_tunnel2([Vector2(600, 2450), Vector2(1400, 2660), Vector2(2300, 2560), Vector2(3150, 2620)], 108)
+	_tunnel2([Vector2(1420, 2660), Vector2(1300, 3200)], 92)
+	_tunnel2([Vector2(2400, 2560), Vector2(2520, 3140)], 92)
+	_room2(Vector2(1420, 2640), Vector2(400, 200))
+	_room2(Vector2(2350, 3150), Vector2(380, 180))
+	_ledge(Vector2(3840, 2470), 230, 36)
+	_ledge2(Vector2(3340, 2690), 120, 28)
+	_ledge2(Vector2(1420, 2690), 140, 28)
+	_ledge(Vector2(3840, 3190), 120, 28)
+	for v in [[Vector2(480, 1380), 230], [Vector2(1250, 1130), 210], [Vector2(2050, 1420), 220], [Vector2(850, 640), 200], [Vector2(1800, 720), 210],
+			[Vector2(2600, 900), 190], [Vector2(2900, 300), 200]]:
+		_ledge2(v[0], v[1], 48.0)
+	_ledge(Vector2(3840, 420), 230, 50)
+	_rect(3500, 1090, 680, 24, "wood")
+	_rect(3700, 1560, 280, 22, "wood")
+	_rect(3700, 2140, 280, 22, "wood")
+	_rect(1480, 1660, 280, 22, "wood", true)
+	_rect(2360, 1240, 240, 22, "wood", true)
+	_bunker2(870, 1580, 330, 190)
+
+
+## Floating island: flat on top, round below.
+func _island(c: Vector2, half: float, deep: float) -> void:
+	_apply(Rect2(c.x - half, c.y, half * 2.0, deep), func(p: Vector2) -> float:
+		var t := (p.x - c.x) / half
+		return minf(p.y - c.y, (c.y + deep * (1.0 - t * t) - p.y) * 0.6), false)
+
+
+func _island2(c: Vector2, half: float, deep: float) -> void:
+	_island(c, half, deep)
+	_island(_mirror(c), half, deep)
+
+
+## Big islands with caves, temples on top, and soft hills far below.
+func _layout_temple() -> void:
+	_hills2([Vector2(0, 3230), Vector2(700, 3440), Vector2(1500, 3240), Vector2(2350, 3480), Vector2(3150, 3270), Vector2(3840, 3450)])
+	_island(Vector2(3840, 1900), 680, 470)
+	_island(Vector2(3840, 960), 430, 270)
+	_island(Vector2(3840, 2760), 460, 300)
+	for v in [[Vector2(1300, 2080), 720, 520], [Vector2(2560, 2560), 440, 310], [Vector2(480, 2820), 400, 270], [Vector2(2480, 1400), 420, 270],
+			[Vector2(820, 1260), 400, 260], [Vector2(1650, 720), 280, 180], [Vector2(2950, 640), 260, 170], [Vector2(560, 480), 260, 170], [Vector2(1620, 2920), 300, 190]]:
+		_island2(v[0], v[1], v[2])
+	_start_carving()
+	_tunnel2([Vector2(830, 2010), Vector2(1060, 2290), Vector2(1540, 2290), Vector2(1770, 2010)], 90)
+	_room2(Vector2(1300, 2310), Vector2(260, 115))
+	_tunnel([Vector2(3400, 1830), Vector2(3600, 2095), Vector2(4080, 2095), Vector2(4280, 1830)], 90)
+	_box(Vector2(3840, 2105), Vector2(270, 115), 90, true)
+	_rect(3560, 1540, 560, 30, "temple")
+	_rect(3700, 700, 280, 28, "temple")
+	_rect(1080, 1740, 440, 30, "temple", true)
+	_rect(2350, 1130, 260, 28, "temple", true)
+	_rect(2060, 2180, 260, 26, "stone", true)
+	_rect(2930, 2150, 230, 26, "stone", true)
+	_rect(1420, 1290, 420, 26, "stone", true)
+	_rect(3080, 1180, 260, 26, "stone", true)
+	_rect(2060, 960, 220, 26, "stone", true)
+	_rect(3000, 2960, 300, 26, "stone", true)
+	_rect(980, 2790, 220, 26, "stone", true)
+
+
+## A cut-open tower: floors with a hole to fly through, and walls with doors on both sides.
+func _tower(x0: float, x1: float, roof: float, storey: float, sides: Array) -> void:
+	var middle := WORLD.size.x / 2
+	var both := x0 < middle and x1 > middle       # the tower in the middle is not mirrored
+	var y := roof + storey
+	var n := 0
+	while y < 3480.0 - 250.0:
+		var hole := lerpf(x0, x1, 0.5 if both and n % 2 == 0 else ([0.28, 0.72][n % 2]))
+		if both and n % 2 == 1:
+			_rect(x0 + 230, y, x1 - x0 - 460, 24, "floor")
+		else:
+			var from := -float(SIDE) if x0 < 100.0 else x0      # up to the painted edge
+			_rect(from, y, hole - 105 - from, 24, "floor", not both)
+			_rect(hole + 105, y, x1 - hole - 105, 24, "floor", not both)
+		y += storey
+		n += 1
+	y = roof
+	while y < 3480.0 - 250.0:
+		var h := minf(storey, 3480.0 - y) - 215.0      # the door is as high as a flying soldier needs
+		for x in sides:
+			_rect(x, y + 44, 28, h - 44, "panel", not both)
+		y += storey
+
+
+func _layout_neon() -> void:
+	var w := WORLD.size.x
+	var towers := [[-300.0, 860.0, 1560.0], [1180.0, 2160.0, 1040.0], [2480.0, 3140.0, 1960.0]]
+	_box(Vector2(w / 2, 3780), Vector2(w / 2 + 200, 300), 10, false)
+	var street := field.duplicate()
+	for t in towers:
+		for m in [false, true]:
+			var c := Vector2((t[0] + t[1]) / 2, (t[2] + 3600.0) / 2)
+			_box(_mirror(c) if m else c, Vector2((t[1] - t[0]) / 2, (3600.0 - t[2]) / 2), 6, false)
+	_box(Vector2(w / 2, 2480), Vector2(420, 1120), 6, false)
+	_start_carving()
+	field = street
+	for t in towers:                               # roofs
+		for m in [false, true]:
+			var c := Vector2((t[0] + t[1]) / 2, t[2] + 24)
+			_box(_mirror(c) if m else c, Vector2((t[1] - t[0]) / 2, 24), 6, false)
+	_box(Vector2(w / 2 - 260, 1384), Vector2(160, 24), 6, false)
+	_box(Vector2(w / 2 + 260, 1384), Vector2(160, 24), 6, false)
+	_tower(20, 860, 1560, 420, [832.0])
+	_tower(1180, 2160, 1040, 420, [1180.0, 2132.0])
+	_tower(2480, 3140, 1960, 420, [2480.0, 3112.0])
+	_tower(3420, 4260, 1360, 420, [3420.0, 4232.0])
+	for b in [[860, 2400, 320], [2160, 2090, 320], [2160, 2880, 320], [3140, 2620, 280], [860, 1810, 190]]:      # bridges between the towers
+		_rect(b[0], b[1], b[2], 24, "floor", true)
+	for b in [[230, 1120, 400], [760, 660, 360], [1500, 560, 340], [2280, 1420, 380], [2700, 900, 420], [3080, 1660, 180]]:   # flying platforms
+		_rect(b[0], b[1], b[2], 26, "floor", true)
+	_rect(3620, 820, 440, 26, "floor")
+	_rect(3720, 300, 240, 26, "floor")
+
+
 ## Crates, sandbags and fuel barrels spread over the ground (the same on every phone).
 func _scatter_cover() -> void:
 	var used := []
@@ -492,6 +642,8 @@ func _scatter_cover() -> void:
 			break
 		var p: Vector2 = flat[_rng.randi() % flat.size()][0]
 		if solid_at(p + Vector2(0, -20)) or solid_at(p + Vector2(0, -170)) or p.x < 250 or p.x > WORLD.size.x - 250:
+			continue
+		if index >= LAVA and not (solid_at(p + Vector2(-60, 26)) and solid_at(p + Vector2(110, 26))):      # not over an edge
 			continue
 		if used.any(func(q): return q.distance_to(p) < 330.0):
 			continue
@@ -791,6 +943,7 @@ func _build_visuals() -> void:
 
 	var scenery := Node2D.new()       # trees behind the ground line
 	scenery.draw.connect(_draw_scenery.bind(scenery))
+	scenery.name = "Scenery"            # the ship of the airdrop flies in front of it
 	add_child(scenery)
 	add_child(ground)
 	var built := Node2D.new()
@@ -814,6 +967,7 @@ func _build_visuals() -> void:
 	_add_lamps()
 	for mat in _paint_mats:
 		_set_lamps(mat)
+	_paint()
 	for i in barrels.size():
 		_barrel_nodes[i].self_modulate = light_at(barrels[i])
 
@@ -829,7 +983,8 @@ func _ground_tile(at: Vector2, size: Vector2, field_tex: Texture2D, noise: Textu
 	mat.set_shader_parameter("top_b", Color(m["top"][1]))
 	mat.set_shader_parameter("top_size", m["top_size"])
 	mat.set_shader_parameter("back_light", m["back"])
-	mat.set_shader_parameter("metal", index == 4)
+	mat.set_shader_parameter("metal", _steel())
+	mat.set_shader_parameter("lava", 1.0 if index == LAVA else 0.0)
 	mat.set_shader_parameter("world", WORLD.size)
 	var paper := ColorRect.new()
 	paper.material = mat
@@ -837,7 +992,8 @@ func _ground_tile(at: Vector2, size: Vector2, field_tex: Texture2D, noise: Textu
 	view.disable_3d = true
 	view.transparent_bg = true
 	view.size = Vector2i(size if not phone else size * 0.6)
-	view.render_target_update_mode = SubViewport.UPDATE_ONCE
+	view.render_target_update_mode = SubViewport.UPDATE_DISABLED      # see _paint
+	view.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE
 	paper.size = view.size
 	view.add_child(paper)
 	add_child(view)
@@ -859,6 +1015,29 @@ func _ground_tile(at: Vector2, size: Vector2, field_tex: Texture2D, noise: Textu
 		each.set_shader_parameter("tile_pos", at)
 		each.set_shader_parameter("tile_size", size)
 	return tile
+
+
+## Paints the rock strip by strip, one in every frame. All at once is too much work for one frame.
+func _paint() -> void:
+	_paint_no += 1
+	var mine := _paint_no
+	for i in _bakes.size():
+		var view: SubViewport = _bakes[i]
+		var paper: ColorRect = view.get_child(0)
+		var at: Vector2 = _ground_mats[i].get_shader_parameter("tile_pos")
+		var size: Vector2 = _ground_mats[i].get_shader_parameter("tile_size")
+		var rows := maxi(1, STRIP / view.size.x)
+		for y in range(0, view.size.y, rows):
+			var h := mini(rows, view.size.y - y)
+			paper.position = Vector2(0, y)
+			paper.size = Vector2(view.size.x, h)
+			_paint_mats[i].set_shader_parameter("tile_pos", at + Vector2(0, size.y * y / view.size.y))
+			_paint_mats[i].set_shader_parameter("tile_size", Vector2(size.x, size.y * h / view.size.y))
+			view.render_target_update_mode = SubViewport.UPDATE_ONCE
+			await RenderingServer.frame_post_draw
+			if mine != _paint_no:             # started again meanwhile
+				return
+	painted = true
 
 
 ## Lamps never change, so their light is painted together with the rock.
@@ -937,7 +1116,7 @@ func _draw_scenery(n: Node2D) -> void:
 	var last := Vector2(-900, 0)
 	for s in _surface:
 		var p: Vector2 = s[0]
-		if index in [1, 4] or p.distance_to(last) < (210.0 if index != 3 else 330.0) or rng.randf() > 0.12 or _is_cave(p) or _covered(p):
+		if index in [1, 4] or p.distance_to(last) < (210.0 if index in [0, 1, 2] else 330.0) or rng.randf() > 0.12 or _is_cave(p) or _covered(p):
 			continue
 		last = p
 		var flip := rng.randf() < 0.5
@@ -946,6 +1125,9 @@ func _draw_scenery(n: Node2D) -> void:
 			0: _prop(n, "tree%d" % (rng.randi() % 3), p + Vector2(0, 26), rng.randf_range(0.55, 0.9), flip, tone)
 			2: _prop(n, "pine%d" % (rng.randi() % 2), p + Vector2(0, 26), rng.randf_range(0.45, 0.8), flip, tone)
 			3: _prop(n, "cactus0", p + Vector2(0, 14), rng.randf_range(0.35, 0.6), flip, tone)
+			LAVA: _prop(n, "deadtree%d" % (rng.randi() % 2), p + Vector2(0, 22), rng.randf_range(0.4, 0.75), flip, tone)
+			TEMPLE: _prop(n, "blossom%d" % (rng.randi() % 2), p + Vector2(0, 26), rng.randf_range(0.5, 0.8), flip, tone)
+			NEON: _prop(n, "antenna" if rng.randf() < 0.55 else "tank", p + Vector2(0, 6), rng.randf_range(0.55, 0.8), flip, tone)
 
 
 func _grad(n: Node2D, r: Rect2, top: Color, low: Color) -> void:
@@ -999,8 +1181,40 @@ func _draw_built(n: Node2D) -> void:
 					n.draw_circle(Vector2(r.end.x - 7, y), 2.2, Color("2a2e34"))
 					y += 34
 				n.draw_rect(r, line, false, 2.0)
+			"stone", "temple":
+				if item["kind"] == "temple":                      # pillars down to the ground, only to look at
+					var count := maxi(2, roundi(r.size.x / 150.0) + 1)
+					for i in count:
+						var px := lerpf(r.position.x + 30, r.end.x - 30, float(i) / (count - 1))
+						var py := r.end.y
+						while py < r.end.y + 420.0 and not solid_at(Vector2(px, py + 4)):
+							py += 4.0
+						n.draw_texture_rect(_pic("pillar"), Rect2(px - 20, r.end.y - 2, 40, py - r.end.y + 12), false, Color(0.86, 0.84, 0.92))
+					n.draw_polygon(PackedVector2Array([Vector2(r.position.x - 14, r.position.y), Vector2(r.get_center().x, r.position.y - 9), Vector2(r.end.x + 14, r.position.y)]),
+							PackedColorArray([Color("b9abb9"), Color("fff4ee"), Color("8d7f9b")]))
+				_grad(n, r, Color("efe4e2"), Color("8c7f97"))
+				for i in range(1, int(r.size.x / 74.0) + 1):
+					n.draw_line(Vector2(r.position.x + i * 74, r.position.y), Vector2(r.position.x + i * 74, r.end.y), Color(0.4, 0.34, 0.46, 0.6), 2.0)
+				n.draw_line(r.position + Vector2(0, 2), Vector2(r.end.x, r.position.y + 2), Color("fffaf4"), 3.0)
+				n.draw_rect(r, Color(0.2, 0.16, 0.25), false, 2.0)
+			"floor":                                              # a dark deck with a line of light
+				var glow := Color("ff3da8") if int(r.position.y / 60.0) % 2 == 0 else Color("2fd8ff")
+				_grad(n, r, Color("565d80"), Color("23273c"))
+				n.draw_line(r.position + Vector2(0, 2), Vector2(r.end.x, r.position.y + 2), Color("aab4d8"), 3.0)
+				n.draw_line(Vector2(r.position.x, r.end.y - 5), Vector2(r.end.x, r.end.y - 5), Color(glow, 0.3), 12.0)
+				n.draw_line(Vector2(r.position.x, r.end.y - 5), Vector2(r.end.x, r.end.y - 5), glow.lightened(0.35), 3.0)
+				n.draw_rect(r, line, false, 2.0)
+			"panel":
+				_grad(n, r, Color("4d5475"), Color("262a40"))
+				n.draw_line(r.position + Vector2(3, 0), Vector2(r.position.x + 3, r.end.y), Color("7f88ad"), 3.0)
+				n.draw_rect(r, line, false, 2.0)
 			"crate":
 				n.draw_texture_rect(_pic("crate"), r, false, light_at(r.get_center()))
+	if index == NEON:                                             # signs on the walls behind the rooms
+		for s in [[640, 2320, 0], [330, 1880, 1], [450, 3110, 2], [1320, 1420, 0], [1700, 1370, 2], [1960, 2240, 3], [1560, 2670, 1], [1330, 3455, 0], [1900, 3370, 3],
+				[2640, 2330, 3], [2990, 2740, 0], [2760, 3400, 1], [3590, 1730, 1], [3560, 2560, 0]]:
+			for x in [float(s[0]), WORLD.size.x - s[0]]:
+				_prop(n, "neon%d" % s[2], Vector2(x, s[1]), 0.62, false, Color(0.92, 0.92, 0.95))
 	for p in sandbags:
 		_prop(n, "sandbags", p + Vector2(0, 10), 0.42, false, light_at(p))
 
@@ -1015,14 +1229,14 @@ func _draw_front(n: Node2D) -> void:
 	steps.sort_custom(func(u, v): return u[0].x < v[0].x if absf(u[0].x - v[0].x) > 0.01 else u[0].y < v[0].y)
 	for s in steps:
 		var a: Vector2 = s[0]
-		if index == 4 or solid_at(a + Vector2(0, -14)):
+		if _steel() or solid_at(a + Vector2(0, -14)):
 			continue
 		var cave := _is_cave(a)
 		var flip := rng.randf() < 0.5
 		var lit := light_at(a)
 		var slope: float = (s[1] - s[0]).angle()
 		var blocked := barrels.any(func(q): return q.distance_squared_to(a) < 6400.0) or pickup_spots.any(func(q): return q.distance_squared_to(a) < 5000.0)
-		if index == 0 and rng.randf() < (0.62 if not cave else 0.12):
+		if index in [0, TEMPLE] and rng.randf() < (0.62 if not cave else 0.12):
 			var h := rng.randf_range(0.2, 0.42)
 			_prop(n, "tuft", a + Vector2(0, 5), h, flip, lit.darkened(rng.randf() * 0.25), slope)
 		if index == 3 and rng.randf() < 0.1:
@@ -1032,8 +1246,10 @@ func _draw_front(n: Node2D) -> void:
 		last_bush = a
 		if index == 0 and not cave:
 			_prop(n, "bush%d" % (rng.randi() % 3), a + Vector2(0, 14), rng.randf_range(0.4, 0.72), flip)
-		elif index == 1 or (index == 2 and cave):   # glowing crystals
-			var col := Color("4cc9ad") if index == 1 else Color("8fcdf0")
+		elif index == TEMPLE and not cave:
+			_prop(n, "blossombush" if rng.randf() < 0.5 else "bush%d" % (rng.randi() % 3), a + Vector2(0, 14), rng.randf_range(0.35, 0.6), flip)
+		elif index == 1 or (index in [2, LAVA] and cave):   # glowing crystals
+			var col := Color("4cc9ad") if index == 1 else (Color("8fcdf0") if index == 2 else Color("ff7a2c"))
 			for i in 5:
 				var h := rng.randf_range(22, 46) * (1.0 - absf(i - 2) * 0.22)
 				var c := a + Vector2(-16 + i * 8, 5)
@@ -1047,12 +1263,18 @@ func _draw_front(n: Node2D) -> void:
 func _add_lamps() -> void:
 	var add := CanvasItemMaterial.new()
 	add.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
-	var tint: Color = [Color(1, 0.72, 0.38), Color(0.35, 0.95, 0.8), Color(0.55, 0.82, 1), Color(1, 0.72, 0.38), Color(1, 0.8, 0.5)][index]
+	var tint: Color = [Color(1, 0.72, 0.38), Color(0.35, 0.95, 0.8), Color(0.55, 0.82, 1), Color(1, 0.72, 0.38), Color(1, 0.8, 0.5),
+			Color(1, 0.5, 0.2), Color(1, 0.84, 0.55), Color(0.86, 0.6, 1)][index]
 	var spots := []                                   # lamps hang from a cave ceiling or a walkway
 	if index == 4:
 		for item in rects:
 			if item["kind"] == "metal":
 				spots.append(item["rect"].get_center() + Vector2(0, 32))
+	if index == NEON:
+		for item in rects:
+			var under: Vector2 = item["rect"].get_center() + Vector2(0, 14)
+			if item["kind"] == "floor" and _is_cave(under) and spots.all(func(q): return q.distance_to(under) > 430.0):
+				spots.append(under)
 	for seg in _surface:
 		var p: Vector2 = seg[0]
 		if not _is_cave(p) or solid_at(p + Vector2(0, -80)):

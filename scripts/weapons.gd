@@ -57,7 +57,8 @@ const LIST := [
 		"speed": 560.0, "life": 1.2, "mag": 1, "reload": 1.0, "zoom": [1.0], "sound": "whoosh", "pitch": 0.7},
 ]
 
-const START_CHOICES := [M4, AK, MP5, SMG, SHOTGUN]   # pick one in the menu; the second gun is always a pistol
+const START_CHOICES := [M4, AK, MP5, SMG, SHOTGUN, MAGNUM]   # what your soldier can hold on the home page, only to look at
+const MATCH_GUNS := [AK, M4, MP5, SMG]          # everybody gets one of these by chance in a match; about equally strong. The second gun is always a pistol
 const PICKUP_WEAPONS := [AK, SHOTGUN, M4, SNIPER, MP5, ROCKET, MAGNUM, LMG, FLAMER]
 
 # Gun Race: every kill gives you the next gun; a kill with the last one wins the match
@@ -81,19 +82,19 @@ const MELEE_COOLDOWN := 0.5
 const GRENADES_PER_LIFE := 3
 const GRENADE_COOLDOWN := 0.8
 const GRENADE_FUSE := 2.0
-const GRENADE_SPEED := 850.0
-const GRENADE_GRAVITY := 1300.0
+const GRENADE_SPEED := 700.0
+const GRENADE_GRAVITY := 600.0
 const GRENADE_RADIUS := 150.0
 const GRENADE_DAMAGE := 110
 const SELF_DAMAGE_FACTOR := 0.5
 
-# gas grenade: a short throw, then a green cloud that hurts everyone inside
+# gas grenade: a short throw, then it breaks (also in the air) and a green cloud stays there that hurts everyone inside
 const FRAG := 0
 const GAS := 1
 const NADE_TEX := ["res://assets2d/guns2/grenade.svg", "res://assets2d/guns2/gas.svg"]
 const GAS_PER_LIFE := 3            # endless with unlimited ammo, like grenades
 const GAS_MAX_CLOUDS := 6          # per soldier; one more makes the oldest cloud fade
-const GAS_SPEED := 520.0
+const GAS_SPEED := 480.0
 const GAS_FUSE := 1.0              # seconds until it opens
 const GAS_TIME := 15.0             # how long the cloud stays
 const GAS_GROW := 1.3

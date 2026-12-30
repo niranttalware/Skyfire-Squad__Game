@@ -108,8 +108,6 @@ func tick(delta: float) -> void:
 	king_id = there[0].peer_id if crowd == 1 else 0
 	if king_id != 0:
 		points[king_id] = float(points.get(king_id, 0.0)) + delta
-		if points[king_id] >= GameRules.score_limit():
-			game._end_match()
 
 
 func score(id: int) -> int:
@@ -192,7 +190,7 @@ func _process(delta: float) -> void:
 
 func label() -> String:
 	var top = best()
-	return "YOU %d   BEST %d / %d" % [score(multiplayer.get_unique_id()), score(top.peer_id) if top else 0, GameRules.score_limit()]
+	return "YOU %d   BEST %d" % [score(multiplayer.get_unique_id()), score(top.peer_id) if top else 0]
 
 
 static func draw_crown(c: CanvasItem, p: Vector2, k: float, col: Color) -> void:

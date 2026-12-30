@@ -15,14 +15,19 @@ signal state_received(state: Dictionary)
 const GAME_PORT := 7777
 const DISCOVERY_PORT := 7778
 const MAX_PLAYERS := 8
-const MAGIC := "SKYFIRE_SQUAD_V12"
+const MAGIC := "SKYFIRE_SQUAD_V15"
 
 const PROFILE := "user://profile.cfg"
 
+const MAX_SKIN: int = preload("res://scripts/soldier_rig.gd").LOOKS - 1
+const MAX_FLAME := 7   # the last colour in soldier_rig.gd: FLAME_NAMES
+const MAX_GUN := 5     # the last place in Weapons.START_CHOICES
+
 var player_name := "Player"
 var skin := 0          # chosen soldier
-var start_gun := 0     # index in Weapons.START_CHOICES
-var profiles := {}     # host only: peer_id -> [skin, start_gun]
+var start_gun := 0     # index in Weapons.START_CHOICES: only for the soldier on the home page
+var flame := 0         # colour of your jetpack flame
+var profiles := {}     # host only: peer_id -> [skin, start_gun, flame, level]
 var is_host := false
 var names := {}    # host only: peer_id -> display name
 var inputs := {}   # host only: peer_id -> {move, aim, shoot}
@@ -52,8 +57,13 @@ func _ready() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(PROFILE) == OK:
 		player_name = str(cfg.get_value("me", "name", player_name)).left(16)
-		skin = clampi(int(cfg.get_value("me", "skin", 0)), 0, 3)
-		start_gun = clampi(int(cfg.get_value("me", "gun", 0)), 0, 4)
+		skin = clampi(int(cfg.get_value("me", "skin", 0)), 0, MAX_SKIN)
+		start_gun = clampi(int(cfg.get_value("me", "gun", 0)), 0, MAX_GUN)
+		flame = clampi(int(cfg.get_value("me", "flame", 0)), 0, MAX_FLAME)
+		if not Progress.is_open("skin", skin):
+			skin = 0
+		if not Progress.is_open("flame", flame):
+			flame = 0
 
 
 func save_profile() -> void:
@@ -61,6 +71,7 @@ func save_profile() -> void:
 	cfg.set_value("me", "name", player_name)
 	cfg.set_value("me", "skin", skin)
 	cfg.set_value("me", "gun", start_gun)
+	cfg.set_value("me", "flame", flame)
 	cfg.save(PROFILE)
 
 
@@ -74,7 +85,7 @@ func host_game() -> Error:
 	multiplayer.multiplayer_peer = peer
 	is_host = true
 	names = {1: player_name}
-	profiles = {1: [skin, start_gun]}
+	profiles = {1: [skin, start_gun, flame, Progress.level()]}
 	inputs = {}
 	stop_discovery()
 	_room_id = randi()
@@ -116,7 +127,7 @@ func start_offline() -> void:
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	is_host = true
 	names = {1: player_name}
-	profiles = {1: [skin, start_gun]}
+	profiles = {1: [skin, start_gun, flame, Progress.level()]}
 	inputs = {}
 	game_started.emit()
 
@@ -289,7 +300,7 @@ func _on_peer_disconnected(id: int) -> void:
 
 func _on_connected_to_server() -> void:
 	_be_patient(1)
-	register_name.rpc_id(1, player_name, skin, start_gun)
+	register_name.rpc_id(1, player_name, skin, start_gun + 10 * flame + 1000 * Progress.level())      # one number: older hosts expect only the gun
 	stop_discovery()
 	# next the host sends the lobby (receive_lobby), or the match if it is already running (begin_match)
 
@@ -311,7 +322,8 @@ func register_name(n: String, their_skin: int, their_gun: int) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	var clean := n.strip_edges().left(16)
 	names[id] = clean if clean != "" else "Player"
-	profiles[id] = [clampi(their_skin, 0, 3), clampi(their_gun, 0, 4)]
+	their_gun = maxi(0, their_gun)
+	profiles[id] = [clampi(their_skin, 0, MAX_SKIN), clampi(their_gun % 10, 0, MAX_GUN), clampi(their_gun / 10 % 100, 0, MAX_FLAME), clampi(their_gun / 1000, 1, Progress.MAX_LEVEL)]
 	if in_match:
 		begin_match.rpc_id(id, GameRules.to_dict())
 	else:

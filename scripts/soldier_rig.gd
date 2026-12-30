@@ -5,8 +5,11 @@ extends Node2D
 ## Root is not scaled (name/health drawn here); `body` is mirrored when facing left.
 
 const Weapons := preload("res://scripts/weapons.gd")
-const LOOKS := 4                   # head0-3 / hat0-3
-const LOOK_NAMES := ["RANGER", "CAPTAIN", "PHANTOM", "TOXIC"]
+const LOOKS := 12                  # head0-11 / hat0-11; the last four are opened by levels, see progress.gd
+const FREE_LOOKS := 8
+const LOOK_NAMES := ["RANGER", "CAPTAIN", "PHANTOM", "TOXIC", "ACE", "RONIN", "CYBER", "CORSAIR", "NOMAD", "FROST", "INFERNO", "LEGEND"]
+const FLAME_NAMES := ["ORANGE", "BLUE", "GREEN", "PINK", "PURPLE", "RED", "WHITE", "RAINBOW"]
+const FLAMES := [Color(1, 0.72, 0.32), Color(0.25, 0.65, 1.0), Color(0.3, 1.0, 0.4), Color(1.0, 0.4, 0.8), Color(0.68, 0.4, 1.0), Color(1.0, 0.24, 0.16), Color(1, 1, 1)]
 const ART := 4.0                   # the art is drawn 4x bigger than it is shown
 const DIR := "res://assets2d/soldier2/%s.svg"
 const HIP_Y := -20.0
@@ -16,6 +19,9 @@ const UPPER := 16.0
 const FORE := 18.0
 const NECK := 35.0                 # hips to neck
 const OLIVE := Color(0.47, 0.5, 0.36)
+const FRIEND := Color(0.35, 1.0, 0.45)      # the arrow above your team mates, like their dots on the small map
+
+static var my_team := -1           # team matches: the team of the player who looks at this screen (set by game.gd)
 
 var body: Node2D
 var look := -1
@@ -31,6 +37,7 @@ var _gun: Sprite2D
 var _flash: Sprite2D
 var _flames := []
 var _jet_light: Sprite2D
+var _burn := 0                     # colour of the flames shown now
 var _pack: Sprite2D
 
 var _shown_weapon := -1
@@ -46,6 +53,8 @@ var _flash_t := 0.0
 var _hp := 100.0
 var _name := ""
 var _color := Color.WHITE
+var _friend: Node2D                # the green arrow
+var _team := -1                    # 0 or 1, -1 = no teams
 var _alive := true
 var _protect := 0.0
 var _is_me := false
@@ -80,10 +89,16 @@ func _fx(parent: Node, tex: String, pos: Vector2, s: Vector2, col: Color, offset
 	return sp
 
 
+## The last flame goes through all colours.
+static func flame_color(i: int) -> Color:
+	return FLAMES[i] if i < FLAMES.size() else Color.from_hsv(fmod(Time.get_ticks_msec() * 0.0004, 1.0), 0.65, 1.0)
+
+
 func _build(new_look: int) -> void:
 	if is_instance_valid(body):
 		body.queue_free()
 	look = new_look
+	_burn = 0
 	_thigh = []; _shin = []; _upper = []; _fore = []; _flames = []
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	body = Node2D.new()
@@ -134,7 +149,7 @@ func _reach(i: int, shoulder: Vector2, hand: Vector2) -> void:
 
 
 func uniform_color() -> Color:
-	return OLIVE.lerp(_color, 0.3)
+	return OLIVE.lerp(_color, 0.3 if _team < 0 else 0.95)      # teams: clearly red or clearly blue
 
 
 ## Pieces for the death effect: [texture, tint].
@@ -150,18 +165,20 @@ func update_from(p, delta: float) -> void:
 	if want != look:
 		_build(want)
 	_color = p.player_color()
+	_team = p.team if GameRules.mode != GameRules.MODE_ZOMBIES else -1
 	var cloth := uniform_color()
 	for i in 2:
 		var shade := cloth.darkened(0.3) if i == 0 else cloth
 		for part in [_thigh[i], _shin[i], _upper[i], _fore[i]]:
 			part.modulate = shade
-	_torso.modulate = cloth.lightened(0.3)
-	_hat.modulate = _color.lerp(OLIVE, 0.25)
+	_torso.modulate = cloth.lightened(0.3 if _team < 0 else 0.12)
+	_hat.modulate = _color.lerp(OLIVE, 0.25 if _team < 0 else 0.0)
 	_hp = p.hp
 	_name = p.display_name
 	_alive = p.alive
 	_protect = p.protect_t
 	_is_me = p.peer_id == p.multiplayer.get_unique_id()
+	_show_friend(_alive and not _is_me and _team >= 0 and _team == my_team)
 	queue_redraw()
 
 	body.visible = p.alive
@@ -192,7 +209,7 @@ func update_from(p, delta: float) -> void:
 	_hurt_t = maxf(0.0, _hurt_t - delta)
 	if p.world_light.is_valid():
 		_light = _light.lerp(p.world_light.call(p.global_position), minf(1.0, 6.0 * delta))
-	body.modulate = Color(1.7, 0.75, 0.7) if _hurt_t > 0.0 else _light
+	body.modulate = Color(1.7, 0.75, 0.7) if _hurt_t > 0.0 else (_light if _team < 0 else _light.lerp(Color.WHITE, 0.4))      # team colours stay clear in dark caves
 
 	# legs: run / fly / idle  (negative angle = forward)
 	var v: Vector2 = p.velocity
@@ -245,7 +262,14 @@ func update_from(p, delta: float) -> void:
 
 	_pack.position.y = -35.0 + drop
 
-	# jetpack flames
+	# jetpack flames; in team matches everybody has the normal colour, so blue and red only mean the teams
+	var burn: int = p.flame if _team < 0 else 0
+	if burn != _burn or burn >= FLAMES.size():
+		_burn = burn
+		var col := flame_color(burn)
+		for f in _flames:
+			f.modulate = col
+		_jet_light.modulate = Color(1, 0.55, 0.2, 0.5) if burn == 0 else Color(col, 0.5)
 	for f in _flames:
 		f.visible = p.jetting
 		f.scale = Vector2(0.05 * randf_range(0.85, 1.15), 0.13 * randf_range(0.75, 1.3))
@@ -291,6 +315,25 @@ func _draw() -> void:
 	var font: Font = preload("res://assets2d/ui/Barlow-Bold.ttf")
 	draw_rect(Rect2(-26, -106, 52, 7), Color(0, 0, 0, 0.6))
 	var hc := Color(0.35, 0.95, 0.35) if _hp > 50 else (Color(1, 0.8, 0.2) if _hp > 25 else Color(1, 0.3, 0.25))
+	if _team >= 0:
+		hc = _color
 	draw_rect(Rect2(-25, -105, 50.0 * clampf(_hp / 100.0, 0, 1), 5), hc)
 	draw_string_outline(font, Vector2(-70, -112), _name, HORIZONTAL_ALIGNMENT_CENTER, 140, 15, 4, Color(0, 0, 0, 0.8))
-	draw_string(font, Vector2(-70, -112), _name, HORIZONTAL_ALIGNMENT_CENTER, 140, 15, _color.lightened(0.45))
+	draw_string(font, Vector2(-70, -112), _name, HORIZONTAL_ALIGNMENT_CENTER, 140, 15, _color.lightened(0.45 if _team < 0 else 0.2))
+
+
+## Green arrow above a team mate, in front of bushes. Made when it is needed for the first time.
+func _show_friend(on: bool) -> void:
+	if on and _friend == null:
+		_friend = Node2D.new()
+		_friend.z_as_relative = false
+		_friend.z_index = 5
+		for part in [[Color(0, 0, 0, 0.75), [Vector2(-18, -152), Vector2(0, -146), Vector2(18, -152), Vector2(0, -126)]],
+				[FRIEND, [Vector2(-13, -148), Vector2(0, -143), Vector2(13, -148), Vector2(0, -130)]]]:
+			var shape := Polygon2D.new()
+			shape.color = part[0]
+			shape.polygon = PackedVector2Array(part[1])
+			_friend.add_child(shape)
+		add_child(_friend)
+	if _friend:
+		_friend.visible = on

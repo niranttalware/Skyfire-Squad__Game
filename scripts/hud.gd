@@ -23,6 +23,7 @@ var _vital_now := []
 var _board_lbl: Label
 var _score_lbl: Label
 var _clock_lbl: Label
+var _secs := -1                # what the clock shows
 var _slots := []
 var _gren_lbl: Label
 var _feed: VBoxContainer
@@ -34,6 +35,8 @@ var _overlay: Control
 var _hint: Label
 var _dmg := 0.0
 var _pause_menu: Control
+var practice_over := false        # the end of the practice shows two buttons
+var _settings: ColorRect          # open settings, above the pause menu
 var _hint_t := 14.0
 var _last_hp := 100.0
 var _map_tex: Texture2D
@@ -43,6 +46,9 @@ var _mark_t := 0.0             # hit marker
 var _mark_kill := false
 var _call_t := 0.0             # big kill message
 var _call := ["", ""]
+var _call_len := 2.0
+var _call_col := ACCENT
+var _told_team := false
 var _hurt_dir := Vector2.ZERO
 var _touch_used := false
 var _vignette: ColorRect
@@ -288,25 +294,47 @@ func _build_pause_menu() -> void:
 	title.add_theme_font_override("font", Kit.title_font())
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
-	for item in [["RESUME", _toggle_pause], ["LEAVE MATCH", func(): leave_pressed.emit()]]:
-		var b := Button.new()
-		b.text = item[0]
-		b.custom_minimum_size = Vector2(320, 64)
-		b.add_theme_font_override("font", _font)
-		b.add_theme_font_size_override("font_size", 28)
-		var main: bool = item[0] == "RESUME"
-		b.add_theme_stylebox_override("normal", Kit.box(Kit.FIRE if main else Color(0.07, 0.13, 0.24), Color(0, 0, 0, 0) if main else Kit.LINE))
-		b.add_theme_stylebox_override("hover", Kit.box(Kit.FIRE.lightened(0.2) if main else Color(0.1, 0.2, 0.36), Color(0, 0, 0, 0) if main else Kit.CYAN))
-		b.add_theme_stylebox_override("pressed", Kit.box(Kit.FIRE.darkened(0.2) if main else Color(0.1, 0.27, 0.44), Color(0, 0, 0, 0) if main else Kit.CYAN))
-		for c in ["font_color", "font_hover_color", "font_pressed_color"]:
-			b.add_theme_color_override(c, Kit.NAVY if main else Kit.TEXT)
-		b.focus_mode = Control.FOCUS_NONE
-		b.pressed.connect(item[1])
-		box.add_child(b)
+	for item in [["RESUME", _toggle_pause], ["SETTINGS", _open_settings], ["LEAVE PRACTICE" if GameRules.practice else "LEAVE MATCH", func(): leave_pressed.emit()]]:
+		box.add_child(menu_button(item[0], item[1], item[0] == "RESUME"))
 	if Network.is_host and not (multiplayer.multiplayer_peer is OfflineMultiplayerPeer):
 		var ip := _label("ROOM IP: " + "  or  ".join(Network.get_local_ips().slice(0, 3)), 18)
 		ip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		box.add_child(ip)
+
+
+func menu_button(text: String, action: Callable, main: bool) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(320, 64)
+	b.add_theme_font_override("font", _font)
+	b.add_theme_font_size_override("font_size", 28)
+	b.add_theme_stylebox_override("normal", Kit.box(Kit.FIRE if main else Color(0.07, 0.13, 0.24), Color(0, 0, 0, 0) if main else Kit.LINE))
+	b.add_theme_stylebox_override("hover", Kit.box(Kit.FIRE.lightened(0.2) if main else Color(0.1, 0.2, 0.36), Color(0, 0, 0, 0) if main else Kit.CYAN))
+	b.add_theme_stylebox_override("pressed", Kit.box(Kit.FIRE.darkened(0.2) if main else Color(0.1, 0.27, 0.44), Color(0, 0, 0, 0) if main else Kit.CYAN))
+	for c in ["font_color", "font_hover_color", "font_pressed_color"]:
+		b.add_theme_color_override(c, Kit.NAVY if main else Kit.TEXT)
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(action)
+	return b
+
+
+func _open_settings() -> void:
+	_settings = ColorRect.new()
+	_settings.color = Color(0.03, 0.06, 0.13, 0.97)
+	_settings.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(_settings)
+	touch_blockers.append(_settings)
+	var page := preload("res://scripts/settings_page.gd").new()
+	page.closed.connect(_close_settings)
+	_settings.add_child(page)
+	page.offset_left = 40                  # away from a camera hole
+	page.offset_right = -40
+
+
+func _close_settings() -> void:
+	touch_blockers.erase(_settings)
+	_settings.queue_free()
+	_settings = null
 
 
 ## Offline the match really stops; online it keeps running for the others.
@@ -317,12 +345,15 @@ func _toggle_pause() -> void:
 
 
 func is_menu_open() -> bool:
-	return _pause_menu.visible
+	return _pause_menu.visible or practice_over
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_cancel"):
-		_toggle_pause()
+		if _settings:
+			_settings.get_child(0).close()
+		else:
+			_toggle_pause()
 
 
 func font() -> Font:
@@ -334,9 +365,19 @@ func hit_marker(killed: bool) -> void:
 	_mark_kill = killed
 
 
-func announce(big: String, small: String) -> void:
+func announce(big: String, small: String, secs := 2.0, col := ACCENT) -> void:
 	_call = [big, small]
-	_call_t = 2.0
+	_call_t = secs
+	_call_len = secs
+	_call_col = col
+
+
+## Team matches: tell the player once who is who.
+func _tell_team(game, me) -> void:
+	if me == null or me.team < 0 or _told_team or game.zombies or not game.map.painted:
+		return
+	_told_team = true
+	announce("YOUR TEAM IS BLUE", "Shoot the RED soldiers!  Green arrow = your team.", 4.0, me.player_color().lightened(0.15))
 
 
 func hurt_from(dir: Vector2) -> void:
@@ -355,9 +396,13 @@ func _make_room(side: float) -> void:
 
 
 func refresh(game, me, touch_used: bool) -> void:
+	_tell_team(game, me)
 	if touch_used != _touch_used:
 		_touch_used = touch_used
 		_make_room(168.0 if touch_used else 14.0)
+	if game.practice:
+		_radar.visible = false
+		_board_lbl.visible = false
 	if _map_tex == null:
 		_map_tex = game.map.make_minimap()
 	var dt := get_process_delta_time()
@@ -373,7 +418,7 @@ func refresh(game, me, touch_used: bool) -> void:
 	if _radar_t <= 0.0:              # 15 times a second is plenty for the small map
 		_radar_t = 0.066
 		_radar.queue_redraw()
-	var want_mouse := Input.MOUSE_MODE_VISIBLE if touch_used or _pause_menu.visible else Input.MOUSE_MODE_HIDDEN
+	var want_mouse := Input.MOUSE_MODE_VISIBLE if touch_used or is_menu_open() else Input.MOUSE_MODE_HIDDEN
 	if Input.mouse_mode != want_mouse:
 		Input.mouse_mode = want_mouse
 	var danger := clampf(1.0 - me.hp / 35.0, 0.0, 1.0) if me and me.alive else 0.0
@@ -430,19 +475,27 @@ func refresh(game, me, touch_used: bool) -> void:
 			_prompt.text = ("TAP PICK UP: " if touch_used else "PRESS E: ") + nm
 
 	var secs := maxi(0, int(ceil(game.time_left)))
-	_clock_lbl.text = "%d:%02d" % [secs / 60, secs % 60]
-	if game.zombies:
+	if secs != _secs:
+		_clock_lbl.text = "%d:%02d" % [secs / 60, secs % 60]
+		var ends: bool = GameRules.chosen_time() > 0.0 and game.winner_text == ""
+		if ends and secs == 60 and _secs == 61:
+			announce("1 MINUTE LEFT", "")
+		_clock_lbl.modulate = Color(1.0, 0.45, 0.35) if ends and secs <= 10 else Color.WHITE
+		_secs = secs
+	if game.practice:
+		_score_lbl.text = game.practice.label()
+	elif game.zombies:
 		_score_lbl.text = game.zombies.label()
 	elif game.king:
 		_score_lbl.text = game.king.label()
 	elif game.last:
 		_score_lbl.text = game.last.label()
 	elif GameRules.is_team_mode():
-		_score_lbl.text = "RED %d - %d BLUE" % [game.team_scores[0], game.team_scores[1]]
+		_score_lbl.text = _team_score(_overlay.size.x < 1430.0)      # the long text would push the pause button under the guns
 	elif GameRules.mode == GameRules.MODE_RACE:
-		_score_lbl.text = "GUN %d / %d" % [mini((me.kills if me else 0) + 1, GameRules.score_limit()), GameRules.score_limit()]
+		_score_lbl.text = "GUN %d / %d" % [mini((me.kills if me else 0) + 1, GameRules.race_guns()), GameRules.race_guns()]
 	else:
-		_score_lbl.text = "FIRST TO %d" % GameRules.score_limit()
+		_score_lbl.text = "YOU %d   BEST %d" % [me.kills if me else 0, game.players.values().reduce(func(a, p): return maxi(a, p.kills), 0)]
 
 	var ranked: Array = game.players.values().filter(func(p): return not p.is_zombie())
 	ranked.sort_custom(func(a, b): return a.kills > b.kills)
@@ -465,7 +518,7 @@ func refresh(game, me, touch_used: bool) -> void:
 		var row: PanelContainer = _feed.get_child(i)
 		row.visible = i < game.kill_feed.size()
 		if row.visible:
-			(row.get_child(0) as Label).text = game.kill_feed[i]
+			(row.get_child(0) as Label).text = _feed_text(game.kill_feed[i])
 
 	_hint_t -= get_process_delta_time()
 	_hint.visible = not touch_used and _hint_t > 0.0
@@ -501,6 +554,8 @@ func _draw_radar() -> void:
 		_game.king.draw_on_map(_radar, k)
 	if _game.last:
 		_game.last.draw_on_map(_radar, k)
+	if _game.airdrop:
+		_game.airdrop.draw_on_map(_radar, k)
 	for id in _game.players:
 		var p = _game.players[id]
 		if not p.alive:
@@ -535,12 +590,16 @@ func _draw_overlay() -> void:
 		return
 	if _me and _me.alive:
 		_draw_enemy_arrow(vs)
+	if _game.practice and not _pause_menu.visible:
+		_game.practice.draw_signs(_overlay, vs, _font)
 	if _game.flags and not _pause_menu.visible:
 		_game.flags.draw_signs(_overlay, vs, _me, _font)
 	if _game.king and not _pause_menu.visible:
 		_game.king.draw_signs(_overlay, vs, _me, _font)
 	if _game.last and not _pause_menu.visible:
 		_game.last.draw_signs(_overlay, vs, _me, _font)
+	if _game.airdrop and not _pause_menu.visible:
+		_game.airdrop.draw_signs(_overlay, vs, _me, _font)
 	var aim_at := _overlay.get_local_mouse_position()
 	if _touch_used and _me:
 		aim_at = _overlay.get_viewport().get_canvas_transform() * (_me.shoulder() + _me.aim_dir() * 330.0)
@@ -557,9 +616,9 @@ func _draw_overlay() -> void:
 				_overlay.draw_line(aim_at + d * 8, aim_at + d * 19, c, 4.0, true)
 	if _call_t > 0.0:
 		var a := clampf(_call_t * 2.0, 0.0, 1.0)
-		var pop := 1.0 + maxf(0.0, _call_t - 1.8) * 3.0
+		var pop := 1.0 + maxf(0.0, _call_t - _call_len + 0.2) * 3.0
 		_overlay.draw_set_transform(Vector2(vs.x / 2, vs.y * 0.24), 0.0, Vector2(pop, pop))      # new letter sizes are slow to make
-		_text(_overlay, Vector2(-vs.x / 2, 0), _call[0], 44, Color(ACCENT, a), HORIZONTAL_ALIGNMENT_CENTER, vs.x)
+		_text(_overlay, Vector2(-vs.x / 2, 0), _call[0], 44, Color(_call_col, a), HORIZONTAL_ALIGNMENT_CENTER, vs.x)
 		_overlay.draw_set_transform(Vector2.ZERO)
 		_text(_overlay, Vector2(0, vs.y * 0.24 + 32), _call[1], 22, Color(1, 1, 1, a), HORIZONTAL_ALIGNMENT_CENTER, vs.x)
 	if Input.is_key_pressed(KEY_TAB) or _pause_menu.visible:
@@ -591,6 +650,49 @@ func _draw_enemy_arrow(vs: Vector2) -> void:
 	_text(_overlay, c - dir * 30 + Vector2(-30, 5), "%dm" % int(bd / 40.0), 13, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_CENTER, 60)
 
 
+## The host calls the teams RED and BLUE. Everybody reads "your team" and "enemy" instead.
+func _team_score(short := false) -> String:
+	var mine: int = _me.team if _me and _me.team >= 0 else 0
+	return ("BLUE %d - %d RED" if short else "YOUR TEAM %d - %d ENEMY") % [_game.team_scores[mine], _game.team_scores[1 - mine]]
+
+
+func _result_text() -> String:
+	if not GameRules.is_team_mode() or _game.zombies or _me == null or _me.team < 0:
+		return _game.winner_text
+	var ahead: int = signi(_game.team_scores[_me.team] - _game.team_scores[1 - _me.team])
+	return ["YOUR TEAM LOSES", "DRAW", "YOUR TEAM WINS!"][ahead + 1] + "\n" + _team_score()
+
+
+func _feed_text(line: String) -> String:
+	if _game.flags and _me and _me.team >= 0:
+		for i in 2:
+			var flag := "%s flag" % ["RED", "BLUE"][i]
+			var ours: bool = i == _me.team
+			line = line.replace("the " + flag, "your flag" if ours else "the enemy flag").replace(flag + " ", "Your flag " if ours else "Enemy flag ")
+	return line
+
+
+## Under the final table: what this match gave you. The bar fills up and starts again at every new level.
+func _draw_xp(vs: Vector2, y: float) -> void:
+	var r: Dictionary = _game.career.result
+	var gained: int = r["after"] - r["before"]
+	var now: Array = Progress.place(r["before"] + int(gained * clampf((r["t"] - 0.4) / 1.6, 0.0, 1.0)))
+	var first: int = Progress.place(r["before"])[0]
+	var up: bool = now[0] > first
+	var x := vs.x / 2.0 - 320.0
+	_overlay.draw_style_box(Kit.box(Color(Kit.NAVY, 0.96), Kit.AMBER if up else Kit.LINE, 2, 16), Rect2(x - 10, y, 660, 76))
+	_text(_overlay, Vector2(x + 14, y + 31), "LEVEL %d" % now[0], 22, Kit.TEXT)
+	Kit.blocks(_overlay, Vector2(x + 128, y + 14), Vector2(380, 20), 20, float(now[1]) / now[2], Kit.FIRE)
+	_text(_overlay, Vector2(x + 500, y + 31), "+%d XP" % gained, 22, Kit.AMBER, HORIZONTAL_ALIGNMENT_RIGHT, 126)
+	var line := ("YOU WON!   " if r["won"] else "") + "MISSIONS TODAY  %d / 3" % Progress.missions_done()
+	if up:
+		line = "LEVEL UP!"
+		var new: Array = Progress.opened_between(first, now[0])
+		if not new.is_empty():
+			line += "   NEW:  " + "  +  ".join(new)
+	_text(_overlay, Vector2(x, y + 62), line, 19, Kit.AMBER if up else Kit.MUTED, HORIZONTAL_ALIGNMENT_CENTER, 640)
+
+
 func _draw_table(vs: Vector2, final: bool) -> void:
 	var list: Array = _game.players.values().filter(func(p): return not p.is_zombie())
 	list.sort_custom(func(a, b): return a.kills > b.kills if a.kills != b.kills else a.deaths < b.deaths)
@@ -607,9 +709,11 @@ func _draw_table(vs: Vector2, final: bool) -> void:
 	var at := Vector2((vs.x - w) / 2, (vs.y - h) / 2 + 40) if final else Vector2(vs.x - w - 20, vs.y - h - 20)
 	if final:
 		_overlay.draw_rect(Rect2(Vector2.ZERO, vs), Color(0.02, 0.04, 0.1, 0.72))
-		var lines: PackedStringArray = _game.winner_text.split("\n")
+		var lines: PackedStringArray = _result_text().split("\n")
 		for i in lines.size():
 			_text(_overlay, Vector2(0, at.y - 30 - (lines.size() - 1 - i) * 46), lines[i], 46 if i == 0 else 32, ACCENT, HORIZONTAL_ALIGNMENT_CENTER, vs.x)
+		if _game.career and not _game.career.result.is_empty():
+			_draw_xp(vs, at.y + h + 54)
 		_text(_overlay, Vector2(0, at.y + h + 38), "NEXT MATCH IN %d" % ceili(maxf(_game._over_t, 0.0)), 20, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, vs.x)
 	_overlay.draw_style_box(Kit.box(Color(Kit.NAVY, 0.94), Kit.LINE, 2, 22), Rect2(at - Vector2(10, 10), Vector2(w + 20, h + 26)))
 	_overlay.draw_rect(Rect2(at + Vector2(16, 48), Vector2(w - 32, 2)), Color(Kit.CYAN, 0.7))
@@ -625,6 +729,9 @@ func _draw_table(vs: Vector2, final: bool) -> void:
 		_overlay.draw_rect(Rect2(at.x + 44, y + 9, 10, row - 18), p.player_color())
 		_text(_overlay, Vector2(at.x + 16, y + 27), str(i + 1), 20, [Kit.AMBER, Color("cfe0f2"), Color("e0935a")][i] if i < 3 else Kit.MUTED)
 		_text(_overlay, Vector2(at.x + 70, y + 27), p.display_name, 20, Color.WHITE)
+		var lv: int = Progress.level() if p == _me else p.level
+		if lv > 0:
+			_text(_overlay, Vector2(at.x + 262, y + 26), "LV %d" % lv, 14, Kit.CYAN)
 		if _game.flags or scored:
 			_text(_overlay, Vector2(at.x + 320, y + 27), str(caps.get(p.peer_id, 0)), 20, Kit.AMBER)
 		_text(_overlay, Vector2(at.x + 420, y + 27), str(p.kills), 20, Color.WHITE)

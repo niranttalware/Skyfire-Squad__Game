@@ -9,12 +9,16 @@ const TouchControlsScript := preload("res://scripts/touch_controls.gd")
 const Weapons := preload("res://scripts/weapons.gd")
 const BotScript := preload("res://scripts/bot.gd")
 const MapScript := preload("res://scripts/map2d.gd")
+const SoldierRig := preload("res://scripts/soldier_rig.gd")
 const HudScript := preload("res://scripts/hud.gd")
 const FxScript := preload("res://scripts/fx.gd")
 const FlagsScript := preload("res://scripts/flags.gd")
 const ZombiesScript := preload("res://scripts/zombies.gd")
 const KingScript := preload("res://scripts/king.gd")
 const StandingScript := preload("res://scripts/standing.gd")
+const AirdropScript := preload("res://scripts/airdrop.gd")
+const PracticeScript := preload("res://scripts/practice.gd")
+const CareerScript := preload("res://scripts/career.gd")
 const ZombieScript := preload("res://scripts/zombie.gd")
 
 const RESPAWN_TIME := 3.0
@@ -52,10 +56,14 @@ var flags: Node2D          # only in Capture the Flag
 var zombies: Node2D        # only in Zombie Survival
 var king: Node2D           # only in King of the Sky
 var last: Node2D           # only in Last Soldier Standing
+var airdrop: Node2D        # only when GameRules.has_airdrop()
+var career: Node           # counts XP and missions, not in the practice
+var practice: Node2D       # only in the practice
 var hud
 var touch
 var camera: Camera2D
 var zoom_idx := 0
+var _flying := false      # the jetpack was used since you left the ground
 var near_pickup := -1
 var barrels := []          # host: [{hp, t}] per map.barrels; a barrel with t > 0 is gone
 var barrels_alive := 0     # one bit per barrel, sent to clients
@@ -101,6 +109,18 @@ func _ready() -> void:
 		last = StandingScript.new()
 		last.game = self
 		add_child(last)
+	if GameRules.has_airdrop():
+		airdrop = AirdropScript.new()
+		airdrop.game = self
+		add_child(airdrop)
+	if GameRules.practice:
+		practice = PracticeScript.new()
+		practice.game = self
+		add_child(practice)
+	else:
+		career = CareerScript.new()
+		career.game = self
+		add_child(career)
 	camera = Camera2D.new()
 	camera.zoom = Vector2(BASE_ZOOM, BASE_ZOOM)
 	camera.position_smoothing_enabled = true
@@ -112,7 +132,7 @@ func _ready() -> void:
 	add_child(camera)
 	camera.make_current()
 
-	time_left = 0.0 if zombies else GameRules.match_time      # zombies: no end, the clock counts up
+	time_left = GameRules.chosen_time()      # without a limit the clock counts up
 	barrels_alive = (1 << map.barrels.size()) - 1
 	if Network.is_host:
 		for i in map.barrels.size():
@@ -121,6 +141,8 @@ func _ready() -> void:
 		guns.shuffle()                      # every gun type shows up somewhere
 		for i in map.pickup_spots.size():
 			var item: int = HEALTH_PICKUP if i % 4 == 3 else guns[i % guns.size()]
+			if practice:
+				break
 			if GameRules.mode == GameRules.MODE_RACE and item != HEALTH_PICKUP:
 				continue                    # no guns to find: you get them by kills
 			pickups.append({"pos": map.pickup_spots[i], "item": item, "timer": 0.0})
@@ -149,6 +171,23 @@ func _key_edge(key: int, name: String) -> bool:
 	return down and not was
 
 
+## In the air the dot pushed to the left or right flies straight to that side. A thumb never stays exactly level:
+## a little up is still level, and only a clear push down (over 40 degrees) stops the jetpack. It works
+## until you land, also after the thumb has lost the ring for a moment.
+func _level_flight(me, move: Vector2) -> Vector2:
+	if me == null or not me.alive or me.on_floor:
+		_flying = false
+		return move
+	_flying = _flying or me.jetting
+	if not _flying or move.length() < 0.35:
+		return move
+	var up := rad_to_deg(atan2(-move.y, absf(move.x)))
+	if up > 22.0 or up < -40.0:
+		return move
+	up = deg_to_rad(maxf(0.0, remap(up, 8.0, 22.0, 0.0, 22.0)))
+	return Vector2(signf(move.x) * cos(up) * move.length(), minf(-sin(up) * move.length(), -0.05))
+
+
 func _gather_local_input() -> Dictionary:
 	var move := Vector2.ZERO
 	var shoot := false
@@ -156,7 +195,7 @@ func _gather_local_input() -> Dictionary:
 	if hud.is_menu_open():
 		pass
 	elif touch.used:
-		move = touch.move_vec
+		move = _level_flight(me, touch.move_vec)
 		if touch.aim_vec.length() > 0.2:
 			_aim = _assist(me, touch.aim_vec.angle())
 		shoot = touch.aim_vec.length() > 0.55       # push the right stick far to fire
@@ -255,6 +294,7 @@ func _physics_process(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	var me = players.get(multiplayer.get_unique_id())
+	SoldierRig.my_team = me.team if me and GameRules.is_team_mode() and not zombies else -1
 	near_pickup = -1
 	if me:
 		var eye = last.watched(me, delta) if last else me      # who is out of the round watches somebody else
@@ -334,7 +374,10 @@ func _look_at_me() -> void:
 # ---------------------------------------------------------------- host simulation
 
 func _host_tick(delta: float) -> void:
-	_sync_bots()
+	if practice:
+		practice.tick(delta)
+	else:
+		_sync_bots()
 	var wanted := {}
 	for id in Network.names:
 		wanted[id] = Network.names[id]
@@ -349,11 +392,8 @@ func _host_tick(delta: float) -> void:
 		players[id].display_name = wanted[id]
 		if Network.profiles.has(id):
 			players[id].skin = Network.profiles[id][0]
-			var gun: int = Weapons.START_CHOICES[Network.profiles[id][1]]
-			if gun != players[id].start_gun:
-				players[id].start_gun = gun
-				if players[id].shots == 0:          # the choice arrived just after the first spawn
-					players[id]._refill()
+			players[id].flame = Network.profiles[id][2]
+			players[id].level = Network.profiles[id][3]
 	for id in players.keys():
 		if not wanted.has(id) and not players[id].is_zombie():
 			players[id].queue_free()
@@ -365,7 +405,7 @@ func _host_tick(delta: float) -> void:
 			_restart_match()
 	else:
 		if not last:                        # there the rounds have their own clock
-			time_left += delta if zombies else -delta
+			time_left += delta if GameRules.chosen_time() <= 0.0 else -delta
 		if time_left <= 0.0 and not last:
 			_end_match()
 		for id in players:
@@ -380,6 +420,8 @@ func _host_tick(delta: float) -> void:
 			king.tick(delta)
 		if last and winner_text == "":
 			last.tick(delta)
+		if airdrop and winner_text == "":
+			airdrop.tick(delta)
 
 	for pk in pickups:
 		if pk["timer"] > 0.0:
@@ -408,6 +450,7 @@ func _host_tick(delta: float) -> void:
 
 func _sync_bots() -> void:
 	var want := clampi(GameRules.bot_count, 0, Network.MAX_PLAYERS - Network.names.size())
+	var tag := "" if multiplayer.multiplayer_peer is OfflineMultiplayerPeer else " [CPU]"      # friends want to know who is real
 	while bots.size() < want:
 		_next_bot += 1
 		var used := []
@@ -415,10 +458,10 @@ func _sync_bots() -> void:
 			used.append(b.display_name)
 		var name_choice: String = BotScript.NAMES[(_next_bot - 1) % BotScript.NAMES.size()]
 		for n in BotScript.NAMES:
-			if not used.has(n + " [BOT]"):
+			if not used.has(n + tag):
 				name_choice = n
 				break
-		bots[-_next_bot] = BotScript.new(-_next_bot, name_choice + " [BOT]")
+		bots[-_next_bot] = BotScript.new(-_next_bot, name_choice + tag)
 	while bots.size() > want:
 		bots.erase(bots.keys().back())
 
@@ -433,7 +476,7 @@ func _create_player(id: int):
 	return p
 
 
-## A free colour for everyone; bots also get a random soldier and gun.
+## A free colour for everyone; bots also get a random soldier.
 func _dress(p) -> void:
 	var used := []
 	for id in players:
@@ -442,17 +485,18 @@ func _dress(p) -> void:
 	while used.has(p.tint):
 		p.tint += 1
 	if p.peer_id < 0:
-		p.skin = randi() % 4
-		p.start_gun = Weapons.START_CHOICES.pick_random()
+		p.skin = randi() % PlayerScript.SoldierRig.FREE_LOOKS
 	elif Network.profiles.has(p.peer_id):
 		p.skin = Network.profiles[p.peer_id][0]
-		p.start_gun = Weapons.START_CHOICES[Network.profiles[p.peer_id][1]]
 
 
 func respawn(p) -> void:
 	if last and not last.may_enter():      # joined in the middle of a round
 		p.alive = false
 		p.respawn_t = 9999.0
+		return
+	if practice:
+		p.reset_for_spawn(practice.place_for(p))
 		return
 	if zombies:
 		p.reset_for_spawn(zombies.place_for(p))
@@ -665,9 +709,12 @@ func _update_grenades(delta: float) -> void:
 		g["fuse"] -= delta
 		if g.has("gas"):
 			_gas_hurts(g)
-			if g.has("still"):            # lies on the ground
+			if g["fuse"] <= 0.0:          # it broke: the cloud stays here, also in the air
 				if g["fuse"] > -Weapons.GAS_TIME:
 					keep.append(g)
+				continue
+			if g.has("still"):            # lies on the ground
+				keep.append(g)
 				continue
 		var vel: Vector2 = g["vel"]
 		vel.y += Weapons.GRENADE_GRAVITY * delta
@@ -684,10 +731,7 @@ func _update_grenades(delta: float) -> void:
 			np = old
 		g["vel"] = vel
 		g["pos"] = np
-		if g.has("gas"):
-			if g["fuse"] > -Weapons.GAS_TIME:
-				keep.append(g)
-		elif g["fuse"] <= 0.0:
+		if g["fuse"] <= 0.0 and not g.has("gas"):
 			_explode(np, int(g["owner"]), Weapons.GRENADE_RADIUS, Weapons.GRENADE_DAMAGE, "Grenade")
 		else:
 			keep.append(g)
@@ -712,11 +756,17 @@ func _gas_hurts(g: Dictionary) -> void:
 		damage(p, int(Weapons.GAS_DAMAGE * (Weapons.SELF_DAMAGE_FACTOR if id == owner_id else 1.0)), owner_id, "Gas")
 
 
-static func gas_centre(pos: Vector2) -> Vector2:
-	return pos + Vector2(0, -55)
+## Middle of the cloud: where the grenade broke, but at least 55 above the ground.
+func gas_centre(pos: Vector2) -> Vector2:
+	for i in range(1, 6):
+		if map.solid_at(pos + Vector2(0, i * 11)):
+			return pos + Vector2(0, i * 11 - 66)
+	return pos
 
 
 func gas_reaches(pos: Vector2, to: Vector2) -> bool:
+	if map.solid_at(pos + Vector2(0, -10)):              # it broke right under a ceiling
+		return line_clear(pos, to)
 	return line_clear(pos + Vector2(0, -10), to) or line_clear(pos + Vector2(0, -10), pos + Vector2(0, -80)) and line_clear(pos + Vector2(0, -80), to)
 
 
@@ -784,6 +834,11 @@ func damage(p, amount: int, attacker_id: int, cause: String, head := false) -> v
 		return
 	if attacker_id < 0:   # bots have negative ids
 		amount = maxi(1, roundi(amount * BotScript.DAMAGE_MULT[clampi(GameRules.bot_difficulty, 0, 2)]))
+	if airdrop:
+		amount = airdrop.change(p, amount, attacker_id)
+		if amount <= 0:
+			p.since_hit = 0.0
+			return
 	p.hp -= amount
 	p.last_attacker = attacker_id
 	p.last_head = head
@@ -816,21 +871,17 @@ func kill(p, killer_id: int, cause: String) -> void:
 		kill_feed.append(("%s  [Storm]" if cause == "Storm" else "%s died") % p.display_name)
 	while kill_feed.size() > 5:
 		kill_feed.pop_front()
-	_check_score_limit()
+	_check_race()
 
 
-func _check_score_limit() -> void:
-	if winner_text != "" or zombies or king or last:
+## The first kill with the last gun wins the Gun Race. Everything else ends with the time.
+func _check_race() -> void:
+	if winner_text != "" or GameRules.mode != GameRules.MODE_RACE:
 		return
-	var limit := GameRules.score_limit()
-	if GameRules.is_team_mode():
-		if team_scores[0] >= limit or team_scores[1] >= limit:
+	for id in players:
+		if players[id].kills >= GameRules.race_guns():
 			_end_match()
-	else:
-		for id in players:
-			if players[id].kills >= limit:
-				_end_match()
-				return
+			return
 
 
 func _end_match() -> void:
@@ -844,14 +895,23 @@ func _end_match() -> void:
 			winner_text = "%s TEAM WINS!\n%d - %d" % [PlayerScript.TEAM_NAMES[w], team_scores[0], team_scores[1]]
 	else:
 		var best = null
+		var equal := false                 # same kills and same deaths: nobody wins
 		for id in players:
-			if best == null or players[id].kills > best.kills:
-				best = players[id]
+			var p = players[id]
+			if best == null or [p.kills, -p.deaths] > [best.kills, -best.deaths]:
+				best = p
+				equal = false
+			elif p.kills == best.kills and p.deaths == best.deaths:
+				equal = true
 		if king:
 			best = king.best()
 		if last:
 			best = last.best()
 		winner_text = ("%s WINS!" % best.display_name) if best else "MATCH OVER"
+		if equal and not king and not last:
+			winner_text = "DRAW"
+		if last and best:
+			winner_text += "\nROUNDS WON: %d" % last.score(best.peer_id)
 	_over_t = GameRules.end_screen_time
 	bullets.clear()
 	rockets.clear()
@@ -861,7 +921,7 @@ func _end_match() -> void:
 func _restart_match() -> void:
 	winner_text = ""
 	team_scores = [0, 0]
-	time_left = 0.0 if zombies else GameRules.match_time
+	time_left = GameRules.chosen_time()
 	kill_feed.clear()
 	if zombies:
 		zombies.reset()
@@ -869,6 +929,8 @@ func _restart_match() -> void:
 		king.reset()
 	if last:
 		last.reset()
+	if airdrop:
+		airdrop.reset()
 	if flags:
 		flags.reset()
 	for id in players:
@@ -908,6 +970,10 @@ func _snapshot() -> Dictionary:
 		snap["c"] = king.to_state()
 	if last:
 		snap["l"] = last.to_state()
+	if airdrop:
+		var drop: Array = airdrop.to_state()
+		if not drop.is_empty():
+			snap["a"] = drop
 	_snap_n += 1
 	if _snap_n % 6 == 0:      # these change rarely, so keep packets small
 		snap["pk"] = pk
@@ -945,6 +1011,8 @@ func _on_state(s: Dictionary) -> void:
 		king.from_state(s["c"])
 	if last and s.has("l"):
 		last.from_state(s["l"])
+	if airdrop:
+		airdrop.from_state(s.get("a", []))
 	var m: Array = s["m"]
 	time_left = m[0]
 	team_scores = m[1]

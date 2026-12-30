@@ -92,7 +92,7 @@ func simulate(delta: float, _inp: Dictionary, game) -> void:
 		else:
 			move = Vector2(signf(to.x), -1.0 if to.y < -60.0 else 0.0)
 	move.x += game.zombies.elbow_room(self)
-	if velocity.y > 420.0:
+	if velocity.y > BRAKE_FALL:
 		move.y = -1.0
 	_stuck_t = _stuck_t + delta if absf(move.x) > 0.1 and absf(velocity.x) < 10.0 and on_floor else 0.0
 	if _stuck_t > 0.25:

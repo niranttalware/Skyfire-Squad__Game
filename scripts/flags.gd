@@ -62,8 +62,6 @@ func tick(delta: float) -> void:
 		var p = game.players[id]
 		if p.alive and p.team >= 0:
 			_touch(p)
-			if game.winner_text != "":
-				return
 
 
 func _touch(p) -> void:
@@ -82,7 +80,6 @@ func _touch(p) -> void:
 		caps[p.peer_id] = int(caps.get(p.peer_id, 0)) + 1
 		game.team_scores[p.team] += 1
 		_event(SCORED, 1 - p.team, p.display_name)
-		game._check_score_limit()
 
 
 func _near(at: Vector2, f: Dictionary) -> bool:
@@ -208,7 +205,7 @@ func _foot(f: Dictionary) -> Vector2:
 
 func _draw() -> void:
 	for team in 2:
-		var col: Color = PlayerScript.TEAM_COLORS[team]
+		var col: Color = PlayerScript.team_color(team)
 		var h: Vector2 = homes[team]
 		if game.on_screen(h, 400.0):
 			_draw_stand(h, col, flags[team]["state"] == HOME)
@@ -291,7 +288,7 @@ func draw_signs(c: Control, vs: Vector2, me, font: Font) -> void:
 
 func _sign(c: Control, vs: Vector2, to: Vector2, me, team: int, word: String, font: Font) -> void:
 	var at: Vector2 = c.get_viewport().get_canvas_transform() * (to + Vector2(0, -125))
-	var col: Color = PlayerScript.TEAM_COLORS[team]
+	var col: Color = PlayerScript.team_color(team)
 	var room := Rect2(Vector2(70, 225), vs - Vector2(140, 485))
 	if Rect2(Vector2.ZERO, vs).has_point(at):
 		var y := at.y - 10.0 + sin(_t * 5.0) * 4.0
@@ -314,6 +311,6 @@ func _sign(c: Control, vs: Vector2, to: Vector2, me, team: int, word: String, fo
 func draw_on_map(c: Control, k: Vector2) -> void:
 	for team in 2:
 		var at: Vector2 = (_foot(flags[team]) * k).clamp(Vector2(4, 14), c.size - Vector2(12, 4))
-		var col: Color = PlayerScript.TEAM_COLORS[team].lightened(0.15)
+		var col: Color = PlayerScript.team_color(team).lightened(0.15)
 		c.draw_line(at, at + Vector2(0, -13), Color.WHITE, 2.0)
 		c.draw_colored_polygon(PackedVector2Array([at + Vector2(0, -13), at + Vector2(10, -9), at + Vector2(0, -5)]), col)

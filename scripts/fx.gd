@@ -62,7 +62,7 @@ func _ready() -> void:
 	for i in 20:
 		var a := AudioStreamPlayer2D.new()
 		a.max_distance = 2600.0
-		a.bus = "Master"
+		a.bus = "Sound"
 		add_child(a)
 		_audio_pool.append(a)
 	_grenade_tex = load("res://assets2d/guns2/grenade.svg")
@@ -80,6 +80,7 @@ func _ready() -> void:
 	var wind := AudioStreamPlayer.new()
 	wind.stream = _sounds["wind"]
 	wind.volume_db = -20.0
+	wind.bus = "Sound"
 	wind.autoplay = true
 	add_child(wind)
 	_make_air()
@@ -88,7 +89,8 @@ func _ready() -> void:
 ## Something always moves in the air: leaves, spores, snow, dust or embers.
 func _make_air() -> void:
 	var style: Array = [[Color(0.75, 0.8, 0.35, 0.8), 26, Vector2(-40, 45), 3.5], [Color(0.4, 1.0, 0.85, 0.5), 34, Vector2(5, -14), 2.5],
-		[Color(1, 1, 1, 0.85), 130, Vector2(-70, 130), 3.2], [Color(1.0, 0.85, 0.6, 0.35), 60, Vector2(-190, 12), 3.0], [Color(1.0, 0.6, 0.25, 0.7), 32, Vector2(20, -50), 2.4]][game.map.index]
+		[Color(1, 1, 1, 0.85), 130, Vector2(-70, 130), 3.2], [Color(1.0, 0.85, 0.6, 0.35), 60, Vector2(-190, 12), 3.0], [Color(1.0, 0.6, 0.25, 0.7), 32, Vector2(20, -50), 2.4],
+		[Color(1.0, 0.45, 0.15, 0.8), 60, Vector2(25, -75), 2.8], [Color(1.0, 0.72, 0.84, 0.85), 44, Vector2(-55, 40), 3.6], [Color(0.7, 0.55, 1.0, 0.4), 26, Vector2(-14, 16), 2.2]][game.map.index]
 	_air = CPUParticles2D.new()
 	_air.amount = style[1]
 	_air.lifetime = 9.0
@@ -157,6 +159,7 @@ func _watch_jet(id: int, p) -> void:
 		var a := AudioStreamPlayer2D.new()
 		a.stream = _sounds["jet"]
 		a.max_distance = 1500.0
+		a.bus = "Sound"
 		a.volume_db = -13.0
 		add_child(a)
 		_jets[id] = a
@@ -178,9 +181,18 @@ func _my_hit(p, amount: float) -> void:
 
 
 func _my_kill(p) -> void:
+	Settings.buzz(25 if game.zombies else 70, 0.4 if game.zombies else 0.7)
+	if game.practice:
+		play("kill", game.camera.get_screen_center_position(), 1.0, -2.0)
+		return
 	_streak = _streak + 1 if _streak_t > 0.0 else 1
 	_streak_t = 4.5
 	_life_kills += 1
+	_announce_kill(p)
+	game.career.killed(p, _streak)      # after it: "mission done" is bigger news
+
+
+func _announce_kill(p) -> void:
 	if game.zombies:                   # so many: only every tenth one is announced
 		if _life_kills % 10 == 0:
 			game.hud.announce("%d ZOMBIES!" % _life_kills, "")
@@ -242,12 +254,14 @@ func _watch_players(delta: float) -> void:
 			if id == my_id:
 				game.trauma = minf(0.6, game.trauma + 0.22)
 				game.hud.hurt_from(p.last_hit_dir)
+				Settings.buzz(40, 0.5)
 		if l["alive"] and not p.alive:
 			_blood(p.global_position + Vector2(0, -40), p.last_hit_dir, 26, SLIME if p.is_zombie() else BLOOD)
 			_spawn_gibs(p)
 			if id == my_id:
 				_life_kills = 0
 				_streak = 0
+				Settings.buzz(200, 0.9)
 			elif p.last_attacker == my_id:
 				_my_kill(p)
 		_last[id] = {"hp": p.hp, "alive": p.alive, "shots": p.shots, "punches": p.punches, "gun": p.weapon()}
@@ -310,6 +324,11 @@ func _explosion(pos: Vector2) -> void:
 		_debris(pos)
 	play("explode", pos, 1.0, 2.0)
 	game.add_shake(1.0, pos)
+	var me = game.players.get(multiplayer.get_unique_id())
+	if me and me.alive:
+		var near := 1.0 - pos.distance_to(me.global_position) / 700.0
+		if near > 0.0:
+			Settings.buzz(int(lerpf(50.0, 150.0, near)), lerpf(0.3, 1.0, near))
 
 
 func _spark(pos: Vector2) -> void:
@@ -475,6 +494,8 @@ func _draw() -> void:
 	for g in game.grenades:
 		var gp: Vector2 = g["pos"] if g is Dictionary else g[0]
 		var is_gas: bool = g.has("gas") if g is Dictionary else g.size() > 1
+		if is_gas and (g["fuse"] if g is Dictionary else g[2]) <= 0.0:
+			continue                       # it broke, only the cloud is left
 		draw_texture_rect(_gas_tex if is_gas else _grenade_tex, Rect2(gp - Vector2(10, 12), Vector2(20, 24)), false)
 	# phones: faint line showing where the gun points
 	var me = game.players.get(multiplayer.get_unique_id())

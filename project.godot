@@ -6,13 +6,15 @@ config_version=5
 [application]
 
 config/name="Skyfire Squad"
-config/version="5.2"
+config/version="7.5"
 config/icon="res://assets2d/app/icon.png"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.3", "Mobile")
 
 [autoload]
 
+Settings="*res://scripts/settings.gd"
+Progress="*res://scripts/progress.gd"
 GameRules="*res://scripts/game_rules.gd"
 Network="*res://scripts/network.gd"
 
@@ -22,7 +24,7 @@ window/size/viewport_width=1280
 window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
-window/handheld/orientation=0
+window/handheld/orientation=4
 
 [physics]
 

@@ -1,0 +1,7 @@
+# Built game files: too big for GitHub (limit 100 MB per file)
+*.apk
+*.exe
+*.idsig
+
+# Made by Godot on every computer
+.godot/

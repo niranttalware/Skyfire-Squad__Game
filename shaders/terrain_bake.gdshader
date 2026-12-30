@@ -17,6 +17,7 @@ uniform vec3 top_b : source_color;
 uniform float top_size = 14.0;
 uniform float back_light = 0.34;
 uniform bool metal = false;
+uniform float lava = 0.0;       // 1 = the big cracks glow
 uniform vec4 lights[32];        // x, y, radius, strength
 uniform vec4 light_cols[32];
 uniform int light_count = 0;
@@ -104,6 +105,14 @@ void fragment() {
 		r *= mix(1.0, 0.62, smoothstep(0.0, 30.0, f.g) * smoothstep(40.0, 200.0, f.g));   // darker underground
 		r += raw * light;
 		col = mix(back, r, solid);
+	}
+	if (lava > 0.0) {
+		vec2 q = solid > 0.0 ? p : p * 0.8 + 300.0;
+		q += 60.0 * (vec2(n(q / 700.0), n(q / 700.0 + 0.5)) - 0.5);
+		float crack = texture(noise_tex, q / vec2(760.0, 560.0)).g;
+		float hot = smoothstep(0.47, 0.66, n(p / 1500.0 + 0.2) + 0.1 * smoothstep(1300.0, 3000.0, p.y));      // not everywhere, more below
+		float near = solid > 0.0 ? (1.0 - smoothstep(60.0, 260.0, d)) * (1.0 - crust) : 0.13;
+		col += lava * hot * near * (vec3(1.0, 0.24, 0.04) * 0.55 * (1.0 - smoothstep(0.0, 0.2, crack)) + vec3(1.0, 0.62, 0.2) * (1.0 - smoothstep(0.02, 0.07, crack)));
 	}
 	COLOR = vec4(col, crust);
 }

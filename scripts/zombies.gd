@@ -178,6 +178,8 @@ func out_time(p) -> float:
 
 
 func result() -> String:
+	if GameRules.zombie_time > 0.0 and not humans().is_empty():
+		return "YOU SURVIVED!\nWAVE %d" % maxi(wave, 1)
 	return "GAME OVER\nYOU REACHED WAVE %d" % maxi(wave, 1)
 
 

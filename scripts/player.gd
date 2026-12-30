@@ -10,9 +10,11 @@ const FLY_SPEED := 290.0           # flying, the same in every direction
 const RUN_ACCEL := 1700.0          # speeding up / braking on the ground
 const AIR_ACCEL := 750.0           # steering while falling
 const AIR_DRAG := 260.0            # slowing down in the air when you let go
-const GRAVITY := 1000.0
+const GRAVITY := 1000.0            # on the ground, and while an explosion throws you up
+const FLOAT_GRAVITY := 430.0       # in the air: you sink slowly when you let go of the stick
 const JET_ACCEL := 1250.0          # how quickly the jetpack turns you into the stick's direction
-const MAX_FALL := 640.0
+const MAX_FALL := 340.0
+const BRAKE_FALL := 230.0          # computer soldiers and zombies use the jetpack when they fall faster
 const FLY_TILT := 0.75             # radians the body leans when flying sideways
 const FALL_TILT := 0.25
 const BODY_MID := Vector2(0, -28)  # the body turns around this point
@@ -22,7 +24,7 @@ const REGEN_RATE := 12.0
 const CROUCH_SPEED := 0.45         # part of the normal running speed
 const HEAD_Y := -57.0              # hits above this (relative to hips) are headshots
 const TEAM_COLORS := [Color(0.95, 0.3, 0.25), Color(0.3, 0.6, 1.0)]
-const TEAM_NAMES := ["RED", "BLUE"]
+const TEAM_NAMES := ["RED", "BLUE"]          # only between host and friends: hud.gd shows "your team" and "enemy"
 const FFA_COLORS := [Color(1.0, 0.6, 0.2), Color(0.4, 0.85, 0.4), Color(0.7, 0.5, 1.0),
 		Color(1.0, 0.85, 0.3), Color(0.35, 0.85, 0.95), Color(1.0, 0.45, 0.7), Color(0.85, 0.85, 0.9), Color(0.6, 0.45, 0.3)]
 
@@ -57,9 +59,10 @@ var crouch := 0.0                  # 0 standing .. 1 crouched (smooth)
 var tilt := 0.0                    # how far the body leans into the flight (radians, + = right)
 var last_hit_dir := Vector2.ZERO
 var skin := 0                      # which soldier (head + helmet)
+var flame := 0                     # colour of the jetpack flame
+var level := 0                     # of the real player, 0 = computer player
 var bulk := 1.0                    # size of the body
 var tint := 0                      # colour in free-for-all
-var start_gun := Weapons.M4
 var last_attacker := 0             # who hurt us last, and if it was a headshot
 var last_head := false
 var on_screen := Callable()        # game.on_screen
@@ -118,15 +121,20 @@ func weapon() -> int:
 	return slots[slot]
 
 
+## Everybody sees the own team in blue and the enemies in red, whichever team it is for the host.
+static func team_color(t: int) -> Color:
+	return TEAM_COLORS[t if SoldierRig.my_team < 0 else int(t == SoldierRig.my_team)]
+
+
 func player_color() -> Color:
 	if team >= 0 and GameRules.mode != GameRules.MODE_ZOMBIES:
-		return TEAM_COLORS[team]
+		return team_color(team)
 	return FFA_COLORS[tint % FFA_COLORS.size()]
 
 
 func _refill() -> void:
 	nitro = GameRules.max_nitro
-	slots = [start_gun, Weapons.PISTOL]
+	slots = [Weapons.MATCH_GUNS.pick_random(), Weapons.PISTOL]
 	slot = 0
 	if GameRules.mode == GameRules.MODE_RACE:
 		slots = race_guns()
@@ -266,14 +274,15 @@ func _run(delta: float, move: Vector2) -> void:
 	_sim_frame = Engine.get_physics_frames()
 	move = move.limit_length(1.0)
 	# JETPACK: left stick pushed up, at any angle (or W / Space). You fly exactly where it points.
-	jetting = move.y < (-0.3 if on_floor else -0.12) and (GameRules.unlimited_nitro or nitro > 0.0)
+	jetting = move.y < (-0.3 if on_floor else -0.04) and (GameRules.unlimited_nitro or nitro > 0.0)
 	if jetting:
-		var want := move.normalized() * FLY_SPEED * minf(1.0, move.length() * 1.25)
+		var way := move if move.y < -0.06 else Vector2(move.x, 0.0)      # straight to the side: no height lost or won
+		var want := way.normalized() * FLY_SPEED * minf(1.0, move.length() * 1.25)
 		velocity = velocity.move_toward(want, JET_ACCEL * delta)
 		if not GameRules.unlimited_nitro:
 			nitro = maxf(0.0, nitro - GameRules.nitro_drain * delta)
 	else:
-		velocity.y += GRAVITY * delta
+		velocity.y += (GRAVITY if on_floor or velocity.y < -FLY_SPEED else FLOAT_GRAVITY) * delta
 		if not GameRules.unlimited_nitro:
 			nitro = minf(GameRules.max_nitro, nitro + GameRules.nitro_regen * delta)
 	crouching = on_floor and move.y > 0.5
@@ -323,7 +332,7 @@ func reset_for_spawn(at: Vector2) -> void:
 func to_state() -> Array:
 	return [global_position, aim, int(hp), nitro, ammo[slot], kills, deaths, display_name,
 			alive, reloading > 0.0, jetting, slots, slot, grenades, shots, team, protect_t,
-			velocity, punches, on_floor, last_hit_dir, skin, tint, last_attacker, last_head, respawn_t, crouching, gas]
+			velocity, punches, on_floor, last_hit_dir, skin, tint, last_attacker, last_head, respawn_t, crouching, gas, flame + level * 10]
 
 
 # ---------------------------------------------------------------- client side
@@ -403,6 +412,9 @@ func apply_state(a: Array, mine := false, round_trip := 0.0) -> void:
 	last_head = a[24]
 	respawn_t = a[25]
 	gas = a[27]
+	if a.size() > 28:                       # hosts before 7.1 do not send it
+		flame = clampi(a[28] % 10, 0, SoldierRig.FLAME_NAMES.size() - 1)
+		level = a[28] / 10
 
 
 func _process(delta: float) -> void:
